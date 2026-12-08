@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Redesigned the native Windows app with a dark sidebar, folder overview cards, readable lists and clear empty states.
+- Clarified pairing and folder-sharing actions, with keyboard focus and Windows display scaling support.
+
 ## 0.1.0
 
 First preview release of RustSync.

@@ -2,6 +2,8 @@
 
 Đồng bộ thư mục hai chiều giữa các thiết bị qua mạng, không cần tài khoản hay máy chủ lưu tệp. [Tải RustSync](https://github.com/tuancris/rustsync/releases) · [Tài liệu kỹ thuật tiếng Anh](README.md)
 
+![Giao diện RustSync trên Windows với ba thư mục đồng bộ mẫu](docs/screenshots/windows-folders.png)
+
 ## Dùng thử
 
 1. Mở **Thiết bị** ở cả hai máy. Tạo mã ghép đôi ở máy thứ nhất và nhập mã trên máy thứ hai. Mã hết hạn sau 10 phút.

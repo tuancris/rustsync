@@ -11,6 +11,8 @@
 
 RustSync keeps a folder in sync between Windows and macOS. The Android preview can join the same shares, import files from Android’s file picker and export copies back to the phone. There is no account to create and no storage server to operate.
 
+![RustSync’s Windows dashboard showing three sample sync folders](docs/screenshots/windows-folders.png)
+
 ## Install
 
 | Platform | Download from [GitHub Releases](https://github.com/tuancris/rustsync/releases) | Requirements |

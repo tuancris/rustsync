@@ -9,18 +9,18 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::{Com::*, DataExchange::*, LibraryLoader::*, Memory::*, Ole::*},
-    UI::{Controls::EM_LIMITTEXT, Shell::*, WindowsAndMessaging::*},
+    UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
 use crate::i18n::tr;
 
+#[path = "win32_theme.rs"]
+mod theme;
+use theme::*;
+
 const CLASS: &str = "RustSync.Desktop.v1";
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SHOW_MESSAGE: u32 = WM_APP + 2;
-const BG: u32 = 0xf8f5f1;
-const NAVY: u32 = 0x342518;
-const MUTED: u32 = 0x76604d;
-const TEAL: u32 = 0x806014;
 const PAGES: [(&str, &str); 5] = [
     ("Folders", "Thư mục"),
     ("Devices", "Thiết bị"),
@@ -31,7 +31,8 @@ const PAGES: [(&str, &str); 5] = [
 
 #[derive(Clone, PartialEq)]
 struct Row {
-    text: String,
+    name: String,
+    detail: String,
     key: String,
 }
 
@@ -40,12 +41,12 @@ struct State {
     page: usize,
     list: HWND,
     input: HWND,
-    status: HWND,
+    summary_text: HWND,
+    summary: String,
+    controls: [&'static str; 4],
     nav: [HWND; 5],
     buttons: [HWND; 4],
-    font: HFONT,
-    title_font: HFONT,
-    brush: HBRUSH,
+    style: Style,
     rows: Vec<Row>,
     snapshot: Snapshot,
     tray: NOTIFYICONDATAW,
@@ -76,9 +77,22 @@ unsafe fn read(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..count])
 }
 
+fn window_class() -> Vec<u16> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    if let Some(profile) = std::env::var_os("RUSTSYNC_HOME") {
+        let mut hash = DefaultHasher::new();
+        let path = PathBuf::from(profile);
+        path.canonicalize().unwrap_or(path).hash(&mut hash);
+        wide(&format!("{CLASS}.{:016x}", hash.finish()))
+    } else {
+        wide(CLASS)
+    }
+}
+
 pub fn activate_existing_instance() -> bool {
     unsafe {
-        let hwnd = FindWindowW(wide(CLASS).as_ptr(), null());
+        let hwnd = FindWindowW(window_class().as_ptr(), null());
         !hwnd.is_null() && PostMessageW(hwnd, SHOW_MESSAGE, 0, 0) != 0
     }
 }
@@ -96,7 +110,7 @@ pub fn run(node: Node, hidden: bool, smoke: bool) -> Result<(), String> {
 
 unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String> {
     let instance = GetModuleHandleW(null());
-    let class = wide(CLASS);
+    let class = window_class();
     let icon = LoadIconW(instance, 1usize as *const u16);
     let info = WNDCLASSW {
         lpfnWndProc: Some(window_proc),
@@ -127,6 +141,8 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         return Err(std::io::Error::last_os_error().to_string());
     }
 
+    let style = Style::new(hwnd, icon);
+    style.frame(hwnd);
     let create = |kind: &str, text: &str, style: u32, id: usize| {
         CreateWindowExW(
             0,
@@ -146,19 +162,27 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
     let list = create(
         "LISTBOX",
         "",
-        WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32,
+        WS_TABSTOP
+            | WS_VSCROLL
+            | LBS_NOTIFY as u32
+            | LBS_NOINTEGRALHEIGHT as u32
+            | LBS_OWNERDRAWFIXED as u32
+            | LBS_HASSTRINGS as u32,
         70,
     );
-    let input = create(
-        "EDIT",
-        "",
-        WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-        71,
-    );
-    let status = create("STATIC", "", WS_VISIBLE, 72);
-    let nav = std::array::from_fn(|i| create("BUTTON", title(i), WS_VISIBLE | WS_TABSTOP, 100 + i));
-    let buttons = std::array::from_fn(|i| create("BUTTON", "", WS_TABSTOP, 200 + i));
-    if [list, input, status]
+    let input = create("EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 71);
+    let summary_text = create("STATIC", "", 0, 72);
+    let nav = std::array::from_fn(|i| {
+        create(
+            "BUTTON",
+            title(i),
+            WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+            100 + i,
+        )
+    });
+    let buttons =
+        std::array::from_fn(|i| create("BUTTON", "", WS_TABSTOP | BS_OWNERDRAW as u32, 200 + i));
+    if [list, input, summary_text]
         .into_iter()
         .chain(nav)
         .chain(buttons)
@@ -167,33 +191,28 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         DestroyWindow(hwnd);
         return Err("Could not create the RustSync window controls".into());
     }
-    let dc = GetDC(hwnd);
-    let dpi = GetDeviceCaps(dc, LOGPIXELSY as i32).max(96);
-    ReleaseDC(hwnd, dc);
-    let face = wide("Segoe UI");
-    let make_font = |size: i32, weight: i32| {
-        CreateFontW(
-            -size * dpi / 96,
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            face.as_ptr(),
-        )
-    };
-    let font = make_font(16, FW_NORMAL as i32);
-    for control in [list, input, status].into_iter().chain(nav).chain(buttons) {
-        SendMessageW(control, WM_SETFONT, font as usize, 0);
+    for control in [list, input, summary_text]
+        .into_iter()
+        .chain(nav)
+        .chain(buttons)
+    {
+        SendMessageW(control, WM_SETFONT, style.font as usize, 0);
     }
+    for button in nav.into_iter().chain(buttons) {
+        SetWindowSubclass(button, Some(hover), 1, 0);
+    }
+    SendMessageW(list, LB_SETITEMHEIGHT, 0, style.px(56) as isize);
     SendMessageW(input, EM_LIMITTEXT, 128, 0);
+    set_pairing_hint(input);
+    SendMessageW(
+        input,
+        EM_SETMARGINS,
+        EC_LEFTMARGIN as usize | EC_RIGHTMARGIN as usize,
+        (style.px(10) | (style.px(10) << 16)) as isize,
+    );
+    for control in [list, input] {
+        SetWindowTheme(control, wide("DarkMode_Explorer").as_ptr(), null());
+    }
     let mut tray: NOTIFYICONDATAW = std::mem::zeroed();
     tray.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     tray.hWnd = hwnd;
@@ -201,7 +220,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
     tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     tray.uCallbackMessage = TRAY_MESSAGE;
     tray.hIcon = icon;
-    tray.szTip[..8].copy_from_slice(&wide("RustSync")[..8]);
+    tray.szTip[..9].copy_from_slice(&wide("RustSync"));
     let tray_ready = Shell_NotifyIconW(NIM_ADD, &tray) != 0;
     let mut state = Box::new(State {
         snapshot: node.snapshot(),
@@ -209,12 +228,12 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         page: 0,
         list,
         input,
-        status,
+        summary_text,
+        summary: String::new(),
+        controls: [""; 4],
         nav,
         buttons,
-        font,
-        title_font: make_font(34, FW_BOLD as i32),
-        brush: CreateSolidBrush(BG),
+        style,
         rows: Vec::new(),
         tray,
         hidden: hidden && tray_ready,
@@ -248,14 +267,63 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         }
     };
     Shell_NotifyIconW(NIM_DELETE, &state.tray);
-    DeleteObject(state.font);
-    DeleteObject(state.title_font);
-    DeleteObject(state.brush);
     result
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+    if let Some(state) = ptr.as_ref() {
+        match msg {
+            WM_PRINT => return DefWindowProcW(hwnd, msg, w, l),
+            WM_PRINTCLIENT => {
+                paint_client(hwnd, w as HDC, state);
+                return 0;
+            }
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut paint);
+                paint_client(hwnd, dc, state);
+                EndPaint(hwnd, &paint);
+                return 0;
+            }
+            WM_DRAWITEM => {
+                draw_control(state, &*(l as *const DRAWITEMSTRUCT));
+                return 1;
+            }
+            WM_ERASEBKGND => return 1,
+            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
+                let (color, brush) = if msg == WM_CTLCOLOREDIT {
+                    (FIELD, state.style.field)
+                } else {
+                    (CARD, state.style.card)
+                };
+                SetBkColor(w as HDC, color);
+                SetTextColor(
+                    w as HDC,
+                    if msg == WM_CTLCOLORSTATIC {
+                        MUTED
+                    } else {
+                        TEXT
+                    },
+                );
+                return brush as isize;
+            }
+            _ => {}
+        }
+    }
+    if !matches!(
+        msg,
+        WM_DESTROY
+            | WM_SIZE
+            | WM_GETMINMAXINFO
+            | SHOW_MESSAGE
+            | WM_CLOSE
+            | TRAY_MESSAGE
+            | WM_TIMER
+            | WM_COMMAND
+    ) {
+        return DefWindowProcW(hwnd, msg, w, l);
+    }
     // Message boxes and the folder picker run nested message loops.
     // Temporarily detach the state so a nested dispatch cannot borrow it.
     if let Some(state) = ptr.as_mut() {
@@ -276,20 +344,21 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
         }
         WM_SIZE => layout(hwnd, s),
         WM_GETMINMAXINFO => {
-            (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 760, y: 480 };
+            (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT {
+                x: s.style.px(760),
+                y: s.style.px(570),
+            };
         }
-        WM_PAINT => paint(hwnd, s),
-        WM_ERASEBKGND => return 1,
-        WM_CTLCOLORSTATIC => {
-            SetBkColor(w as HDC, BG);
-            SetTextColor(w as HDC, MUTED);
-            return s.brush as isize;
+        WM_COMMAND if (w & 0xffff) == 70 && (w >> 16) == LBN_SELCHANGE as usize => {
+            update_controls(s);
         }
         SHOW_MESSAGE => {
             s.hidden = false;
             ShowWindow(hwnd, SW_RESTORE);
+            layout(hwnd, s);
             SetForegroundWindow(hwnd);
             refresh(hwnd, s);
+            redraw(hwnd, s);
         }
         WM_CLOSE if s.keep_running => {
             s.hidden = true;
@@ -372,81 +441,6 @@ unsafe fn set_page(hwnd: HWND, s: &mut State, page: usize) {
     SendMessageW(s.list, LB_RESETCONTENT, 0, 0);
     refresh(hwnd, s);
     layout(hwnd, s);
-    InvalidateRect(hwnd, null(), 0);
-}
-
-unsafe fn layout(hwnd: HWND, s: &State) {
-    let mut rect: RECT = std::mem::zeroed();
-    GetClientRect(hwnd, &mut rect);
-    let w = rect.right;
-    let h = rect.bottom;
-    for (i, control) in s.nav.iter().enumerate() {
-        MoveWindow(*control, 28, 109 + i as i32 * 49, 145, 37, 1);
-    }
-    MoveWindow(s.status, 202, 135, (w - 227).max(0), 39, 1);
-    MoveWindow(s.list, 202, 190, (w - 229).max(0), (h - 266).max(0), 1);
-    MoveWindow(s.input, 202, h - 109, (w - 231).max(0), 25, 1);
-    let width = ((w - 227) / 4).clamp(98, 172);
-    for (i, control) in s.buttons.iter().enumerate() {
-        MoveWindow(
-            *control,
-            202 + (width + 6) * i as i32,
-            h - 62,
-            width - 4,
-            34,
-            1,
-        );
-    }
-    InvalidateRect(hwnd, null(), 0);
-}
-
-unsafe fn paint(hwnd: HWND, s: &State) {
-    let mut ps: PAINTSTRUCT = std::mem::zeroed();
-    let dc = BeginPaint(hwnd, &mut ps);
-    let mut rect: RECT = std::mem::zeroed();
-    GetClientRect(hwnd, &mut rect);
-    FillRect(dc, &rect, s.brush);
-    let back = CreateSolidBrush(NAVY);
-    FillRect(
-        dc,
-        &RECT {
-            left: 0,
-            top: 0,
-            right: rect.right,
-            bottom: 91,
-        },
-        back,
-    );
-    DeleteObject(back);
-    let previous = SelectObject(dc, s.title_font);
-    SetBkMode(dc, TRANSPARENT as i32);
-    SetTextColor(dc, 0xffffff);
-    draw(dc, "RustSync", 27, 19);
-    let brand = wide("RustSync");
-    let mut brand_size: SIZE = std::mem::zeroed();
-    GetTextExtentPoint32W(
-        dc,
-        brand.as_ptr(),
-        (brand.len() - 1) as i32,
-        &mut brand_size,
-    );
-    SelectObject(dc, s.font);
-    SetTextColor(dc, 0xbdf3d9);
-    draw(
-        dc,
-        tr!("Private file sync", "Đồng bộ tệp riêng tư"),
-        27 + brand_size.cx + 24,
-        35,
-    );
-    SetTextColor(dc, TEAL);
-    draw(dc, title(s.page), 202, 101);
-    SelectObject(dc, previous);
-    EndPaint(hwnd, &ps);
-}
-
-unsafe fn draw(dc: HDC, text: &str, x: i32, y: i32) {
-    let t = wide(text);
-    TextOutW(dc, x, y, t.as_ptr(), (t.len() - 1) as i32);
 }
 
 fn folder_status(state: &FolderState) -> String {
@@ -467,16 +461,16 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
     s.snapshot = s.node.snapshot();
     let snapshot = &s.snapshot;
     let mut rows = Vec::new();
-    let mut add = |text: String, key: String| rows.push(Row { text, key });
-    let mut sub = String::new();
+    let mut add = |name, detail, key| rows.push(Row { name, detail, key });
+    let summary;
     let controls: [&str; 4] = match s.page {
         0 => {
             for offer in &snapshot.offers {
                 add(
+                    offer.label.clone(),
                     format!(
-                        "   {}   •   {} — {}",
-                        tr!("New share", "Lời mời"),
-                        offer.label,
+                        "{} · {}",
+                        tr!("Share from", "Được chia sẻ bởi"),
                         offer.device_name
                     ),
                     format!("offer {}/{}", offer.folder_id, offer.device_id),
@@ -484,30 +478,22 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
             }
             for f in &snapshot.folders {
                 add(
+                    f.label.clone(),
                     format!(
-                        "   {}   •   {}   •   {} {}   •   {}",
-                        f.label,
+                        "{} · {} {} · {}",
                         folder_status(&f.state),
                         f.files,
-                        tr!("files", "tệp"),
+                        if f.files == 1 {
+                            tr!("file", "tệp")
+                        } else {
+                            tr!("files", "tệp")
+                        },
                         f.path
                     ),
                     f.id.clone(),
                 );
             }
-            sub = if rows.is_empty() {
-                tr!(
-                    "Choose a folder to sync, or accept a share from a paired device.",
-                    "Chọn thư mục cần đồng bộ hoặc nhận lời mời từ thiết bị đã ghép đôi."
-                )
-                .into()
-            } else {
-                tr!(
-                    "Select a folder or an incoming share.",
-                    "Chọn một thư mục hoặc lời mời chia sẻ."
-                )
-                .into()
-            };
+            summary = String::new();
             [
                 tr!("Add folder", "Thêm thư mục"),
                 tr!("Share / Accept", "Chia sẻ / Nhận"),
@@ -527,11 +513,12 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
                     tr!("Offline", "Ngoại tuyến")
                 };
                 add(
-                    format!("   {}   •   {}   •   {}", d.name, link, d.short),
+                    d.name.clone(),
+                    format!("{link}  ·  {}", d.short),
                     d.id.clone(),
                 );
             }
-            sub = match &snapshot.pairing {
+            summary = match &snapshot.pairing {
                 PairingView::Hosting { code, .. } => {
                     format!("{} {code}", tr!("Invitation code", "Mã ghép đôi"))
                 }
@@ -567,59 +554,47 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
                     rustsync_net::EventKind::Disconnected => tr!("Disconnected", "Đã ngắt kết nối"),
                     rustsync_net::EventKind::Paired => tr!("Paired", "Đã ghép đôi"),
                 };
-                add(
-                    format!(
-                        "   {}   •   {} {} {}",
-                        kind, event.folder, event.path, event.detail
-                    ),
-                    String::new(),
-                );
+                let detail = [&event.folder, &event.path, &event.detail]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                add(kind.into(), detail, String::new());
             }
-            if rows.is_empty() {
-                sub = tr!(
-                    "Recent transfers and connection events appear here.",
-                    "Lịch sử đồng bộ và kết nối sẽ xuất hiện ở đây."
-                )
-                .into();
-            }
+            summary = String::new();
             ["", "", "", ""]
         }
         3 => {
             for item in s.node.trash() {
                 add(
-                    format!("   {}   •   {}   •   {}", item.path, item.folder, item.day),
+                    item.path.clone(),
+                    format!("{}  ·  {}", item.folder, item.day),
                     format!("{}/{}/{}", item.folder_id, item.day, item.path),
                 );
             }
-            sub = tr!(
-                "Files replaced or removed by sync are kept for 30 days.",
-                "Tệp bị thay thế hoặc xóa do đồng bộ được giữ trong 30 ngày."
-            )
-            .into();
+            summary = String::new();
             [tr!("Restore selected", "Khôi phục mục chọn"), "", "", ""]
         }
         _ => {
             add(
+                snapshot.device_name.clone(),
                 format!(
-                    "   RustSync v{}   •   {} ({})",
-                    snapshot.version, snapshot.device_name, snapshot.device_short
+                    "{}  ·  {}",
+                    tr!("This device", "Thiết bị này"),
+                    snapshot.device_short
                 ),
                 String::new(),
             );
-            if let Some(up) = &s.update {
-                add(
-                    format!(
-                        "   {} v{}",
-                        tr!("Update available", "Có bản cập nhật"),
-                        up.version
-                    ),
-                    String::new(),
-                );
-            }
-            sub = s.update_feedback.clone().unwrap_or_else(|| {
+            add(
+                format!("RustSync v{}", snapshot.version),
+                tr!("Installed version", "Phiên bản đã cài").into(),
+                String::new(),
+            );
+            summary = s.update_feedback.clone().unwrap_or_else(|| {
                 tr!(
-                    "Pick your language and check for new releases.",
-                    "Chọn ngôn ngữ và kiểm tra bản phát hành mới."
+                    "Check GitHub for a newer version.",
+                    "Kiểm tra phiên bản mới trên GitHub."
                 )
                 .into()
             });
@@ -631,26 +606,20 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
             ]
         }
     };
-    label(s.status, &sub);
-    for (i, button) in s.buttons.iter().enumerate() {
-        label(*button, controls[i]);
-        ShowWindow(
-            *button,
-            if controls[i].is_empty() {
-                SW_HIDE
-            } else {
-                SW_SHOW
-            },
-        );
+    let mut changed = s.summary != summary || s.controls != controls;
+    if s.summary != summary {
+        label(s.summary_text, &summary);
+        s.summary = summary;
     }
-    ShowWindow(s.input, if s.page == 1 { SW_SHOW } else { SW_HIDE });
+    s.controls = controls;
     if rows != s.rows {
         let selected = selected(s).map(|row| row.key.clone());
         let scroll = SendMessageW(s.list, LB_GETTOPINDEX, 0, 0);
         SendMessageW(s.list, WM_SETREDRAW, 0, 0);
         SendMessageW(s.list, LB_RESETCONTENT, 0, 0);
         for row in &rows {
-            SendMessageW(s.list, LB_ADDSTRING, 0, wide(&row.text).as_ptr() as isize);
+            let accessible = format!("{} — {}", row.name, row.detail);
+            SendMessageW(s.list, LB_ADDSTRING, 0, wide(&accessible).as_ptr() as isize);
         }
         if let Some(i) = selected.and_then(|key| rows.iter().position(|r| r.key == key)) {
             SendMessageW(s.list, LB_SETCURSEL, i, 0);
@@ -660,9 +629,12 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
         }
         s.rows = rows;
         SendMessageW(s.list, WM_SETREDRAW, 1, 0);
-        InvalidateRect(s.list, null(), 1);
+        changed = true;
     }
-    let _ = hwnd;
+    update_controls(s);
+    if changed {
+        redraw(hwnd, s);
+    }
 }
 
 unsafe fn selected(s: &State) -> Option<&Row> {
@@ -927,6 +899,7 @@ unsafe fn action(hwnd: HWND, s: &mut State, button: usize) -> Result<(), String>
             let lang = if button == 0 { "en" } else { "vi" };
             node.set_setting("lang", lang).map_err(err)?;
             crate::i18n::apply(lang);
+            set_pairing_hint(s.input);
             for (i, control) in s.nav.iter().enumerate() {
                 label(*control, title(i));
             }
