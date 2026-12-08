@@ -383,8 +383,8 @@ unsafe fn layout(hwnd: HWND, s: &State) {
     for (i, control) in s.nav.iter().enumerate() {
         MoveWindow(*control, 28, 109 + i as i32 * 49, 145, 37, 1);
     }
-    MoveWindow(s.status, 202, 121, (w - 227).max(0), 39, 1);
-    MoveWindow(s.list, 202, 184, (w - 229).max(0), (h - 266).max(0), 1);
+    MoveWindow(s.status, 202, 135, (w - 227).max(0), 39, 1);
+    MoveWindow(s.list, 202, 190, (w - 229).max(0), (h - 266).max(0), 1);
     MoveWindow(s.input, 202, h - 109, (w - 231).max(0), 25, 1);
     let width = ((w - 227) / 4).clamp(98, 172);
     for (i, control) in s.buttons.iter().enumerate() {
@@ -422,12 +422,20 @@ unsafe fn paint(hwnd: HWND, s: &State) {
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, 0xffffff);
     draw(dc, "RustSync", 27, 19);
+    let brand = wide("RustSync");
+    let mut brand_size: SIZE = std::mem::zeroed();
+    GetTextExtentPoint32W(
+        dc,
+        brand.as_ptr(),
+        (brand.len() - 1) as i32,
+        &mut brand_size,
+    );
     SelectObject(dc, s.font);
     SetTextColor(dc, 0xbdf3d9);
     draw(
         dc,
         tr!("Private file sync", "Đồng bộ tệp riêng tư"),
-        204,
+        27 + brand_size.cx + 24,
         35,
     );
     SetTextColor(dc, TEAL);
