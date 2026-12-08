@@ -94,7 +94,9 @@ jobs:
           gradle-version: '8.11.1'
       - uses: Swatinem/rust-cache@v2
       - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
+          log-accepted-android-sdk-licenses: false
       - run: cargo install cargo-ndk --version 4.1.2 --locked
       - name: Build APK
         env:
