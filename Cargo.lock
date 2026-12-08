@@ -2628,6 +2628,7 @@ version = "0.1.3"
 dependencies = [
  "jni 0.21.1",
  "jni 0.22.4",
+ "ndk-context",
  "rustls-platform-verifier",
  "rustsync-net",
  "serde_json",

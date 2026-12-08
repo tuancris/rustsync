@@ -45,6 +45,37 @@ mod android {
         }
     }
 
+    /// Registers the JavaVM and application context with `ndk-context`, which
+    /// iroh's DNS resolver and network monitor read on Android. Must run
+    /// before the node starts.
+    #[no_mangle]
+    pub extern "system" fn Java_org_rustsync_app_MainActivity_initContext(
+        env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        context: jni::objects::JObject<'_>,
+    ) {
+        install_hook();
+        // onCreate runs again on rotation; ndk-context only accepts one init.
+        static CONTEXT: Once = Once::new();
+        if CONTEXT.is_completed() {
+            return;
+        }
+        let result = (|| -> jni::errors::Result<()> {
+            let vm = env.get_java_vm()?;
+            let global = env.new_global_ref(context)?;
+            let ctx = global.as_obj().as_raw();
+            // The context must live for the whole process.
+            std::mem::forget(global);
+            CONTEXT.call_once(|| unsafe {
+                ndk_context::initialize_android_context(vm.get_java_vm_pointer().cast(), ctx.cast())
+            });
+            Ok(())
+        })();
+        if let Err(error) = result {
+            log(&format!("initContext failed: {error}"));
+        }
+    }
+
     /// Gives rustls-platform-verifier the application context it needs to
     /// call Android's certificate verifier. Must run before any HTTPS request.
     #[no_mangle]

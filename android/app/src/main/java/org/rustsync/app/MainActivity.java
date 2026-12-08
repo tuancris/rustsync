@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
         try { System.loadLibrary("rustsync_android"); }
         catch (Throwable t) { loadError = String.valueOf(t.getMessage()); }
     }
+    private static native void initContext(Context context);
     private static native void init(Context context);
     private static native String start(String directory, String name);
     private static native String request(String json);
@@ -86,7 +87,7 @@ public final class MainActivity extends Activity {
             page = saved.getInt("page");
         }
         if (loadError == null) {
-            try { init(getApplicationContext()); }
+            try { initContext(getApplicationContext()); init(getApplicationContext()); }
             catch (Throwable t) { startError = "TLS init: " + t.getMessage(); }
         }
         getWindow().setStatusBarColor(BG);
