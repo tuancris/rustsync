@@ -95,3 +95,99 @@ pub fn http_get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     }
     Ok(output.stdout)
 }
+
+#[allow(dead_code)]
+fn update_dir() -> PathBuf {
+    std::env::temp_dir().join("RustSync-update")
+}
+
+#[allow(dead_code)]
+fn hidden(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}
+
+/// Download the release asset, verify GitHub's SHA-256 digest and start it.
+/// The installer replaces the app and reopens it; the portable build swaps
+/// its own executable. The caller quits right after `Ok`.
+#[cfg(windows)]
+pub fn install_update(update: &crate::updates::Update) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let url = update.download.as_deref().ok_or("No download for this platform")?;
+    let expected = update.sha256.as_deref().ok_or("GitHub published no checksum")?;
+    let dir = update_dir();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(crate::updates::asset_name());
+    let output = hidden("curl.exe")
+        .args([
+            "--fail", "--silent", "--show-error", "--location",
+            "--proto", "=https", "--proto-redir", "=https",
+            "--max-time", "600", "--max-filesize", "268435456",
+            "--user-agent", "RustSync", "--output",
+        ])
+        .arg(&path)
+        .arg(url)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    drop(file);
+    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if actual != expected {
+        let _ = std::fs::remove_file(&path);
+        return Err("The download does not match GitHub's checksum.".into());
+    }
+    if is_installed() {
+        hidden(&path)
+            .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let old = exe.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&exe, &old).map_err(|e| e.to_string())?;
+    if let Err(error) = std::fs::copy(&path, &exe) {
+        let _ = std::fs::rename(&old, &exe);
+        return Err(error.to_string());
+    }
+    std::process::Command::new(&exe).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// macOS updates come as a disk image: open the release page.
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn install_update(update: &crate::updates::Update) -> Result<(), String> {
+    let _ = std::process::Command::new("open").arg(&update.page).spawn();
+    Err("Opened the release page.".into())
+}
+
+#[allow(dead_code)]
+pub fn cleanup_after_update() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("old"));
+    }
+    let _ = std::fs::remove_dir_all(update_dir());
+}

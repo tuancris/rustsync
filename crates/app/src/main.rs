@@ -42,6 +42,7 @@ fn main() {
             AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
+    sys::cleanup_after_update();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         None => run_gui(false, false),

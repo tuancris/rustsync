@@ -92,6 +92,7 @@ struct State {
     update_result: Option<Receiver<Result<Option<crate::updates::Update>, String>>>,
     last_update_check: Option<std::time::Instant>,
     update_feedback: Option<String>,
+    install_result: Option<Receiver<Result<(), String>>>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -289,6 +290,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         update_result: None,
         last_update_check: None,
         update_feedback: None,
+        install_result: None,
     });
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut State) as isize);
     if let Some(dir) = capture {
@@ -601,6 +603,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
         }
         WM_TIMER if w == 1 => {
             check_update(s, false);
+            poll_install(hwnd, s);
             if !s.hidden {
                 refresh(hwnd, s);
             }
@@ -913,7 +916,7 @@ unsafe fn labels(s: &State) -> [&'static str; 5] {
             "English",
             "Tiếng Việt",
             tr!("Check for updates", "Kiểm tra bản mới"),
-            tr!("Open release", "Mở bản phát hành"),
+            tr!("Update now", "Cập nhật ngay"),
             "",
         ],
     }
@@ -1351,18 +1354,60 @@ unsafe fn action(hwnd: HWND, s: &mut State, button: usize) -> Result<(), String>
             InvalidateRect(hwnd, null(), 0);
         }
         (4, 2) => check_update(s, true),
-        (4, 3) => {
-            let url = s
-                .update
-                .as_ref()
-                .map(|up| up.page.as_str())
-                .filter(|u| u.starts_with("https://github.com/tuancris/rustsync/releases/"))
-                .unwrap_or("https://github.com/tuancris/rustsync/releases");
-            open(url);
-        }
+        (4, 3) => install_update(hwnd, s),
         _ => {}
     }
     Ok(())
+}
+
+unsafe fn install_update(hwnd: HWND, s: &mut State) {
+    if s.install_result.is_some() {
+        return;
+    }
+    let Some(update) = s.update.clone() else {
+        // No release known yet: check first, the button installs next time.
+        check_update(s, true);
+        return;
+    };
+    if update.download.is_none() || update.sha256.is_none() {
+        let url = Some(update.page.as_str())
+            .filter(|u| u.starts_with("https://github.com/tuancris/rustsync/releases/"))
+            .unwrap_or("https://github.com/tuancris/rustsync/releases");
+        open(url);
+        return;
+    }
+    s.update_feedback = Some(format!(
+        "{} v{}…",
+        tr!("Downloading and installing", "Đang tải và cài đặt"),
+        update.version
+    ));
+    let (send, recv) = channel();
+    s.install_result = Some(recv);
+    std::thread::spawn(move || {
+        let _ = send.send(crate::sys::install_update(&update));
+    });
+    InvalidateRect(hwnd, null(), 0);
+}
+
+unsafe fn poll_install(hwnd: HWND, s: &mut State) {
+    let Some(receiver) = &s.install_result else {
+        return;
+    };
+    let Ok(result) = receiver.try_recv() else {
+        return;
+    };
+    s.install_result = None;
+    match result {
+        // The installer (or the swapped portable exe) starts the new version.
+        Ok(()) => quit(hwnd),
+        Err(e) => {
+            s.update_feedback = Some(format!(
+                "{} {e}",
+                tr!("Update failed.", "Cập nhật thất bại.")
+            ));
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
 }
 
 fn check_update(s: &mut State, manual: bool) {

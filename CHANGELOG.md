@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+
+- **One-click updates on Windows.** "Update now" in Settings downloads the new release, verifies GitHub's SHA-256 checksum, installs it silently and reopens RustSync. Earlier versions only opened the release page.
+
 ## 0.1.3
 
 - **Android: fixed the app closing right after launch.** The TLS certificate verifier used for relay connections was never initialized and its Java component was missing from the APK. Rust errors are now reported in the app instead of closing it.
