@@ -56,6 +56,9 @@ jobs:
 
   cross-platform:
     if: github.event_name != 'pull_request'
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -65,11 +68,36 @@ jobs:
           - os: macos-15
             side: macos
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Build the cross-platform test
+        run: cargo build --locked -p rustsync-net --features test-fixtures --example cross_platform
+      - name: Wait for both sync runners
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
+          deadline=$((SECONDS + 1500))
+          while (( SECONDS < deadline )); do
+            if ready=$(gh api "$jobs" --jq '
+              [.jobs[]
+               | select(.name | startswith("cross-platform ("))
+               | select(any(.steps[]; .name == "Wait for both sync runners" and .started_at != null))]
+              | length')
+            then
+              if [[ "$ready" == 2 ]]; then
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "::error::Both sync runners did not finish building in time. Rerun all jobs so the two runners can reconnect."
+          exit 1
       - name: Verify two-way sync over a real iroh connection
         env:
           RUSTSYNC_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}

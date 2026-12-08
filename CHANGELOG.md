@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Fixed Windows installer packaging so one-click updates can reopen RustSync.
+- Windows and macOS CI runners now wait for each other to finish building before testing sync.
+
 ## 0.1.4
 
 - **One-click updates on Windows.** "Update now" in Settings downloads the new release, verifies GitHub's SHA-256 checksum, installs it silently and reopens RustSync. Earlier versions only opened the release page.

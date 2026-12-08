@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.4"
+  #define AppVersion "0.1.5"
 #endif
 [Setup]
 AppId=org.rustsync.desktop
@@ -28,4 +28,4 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\rustsync.exe"; Description: "Open RustSync"; Flags: nowait postinstall skipifsilent
 ; Silent self-update: reopen the app after the installer replaces it.
-Filename: "{app}ustsync.exe"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\rustsync.exe"; Flags: nowait; Check: WizardSilent
