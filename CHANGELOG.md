@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.1.0
+
+First preview release of RustSync.
+
+- Two-way file synchronization across paired devices over encrypted iroh connections.
+- Native Windows and macOS desktop interfaces and an Android test build for ARM64 phones.
+- Resumable transfers, version-vector conflict copies, a 30-day restore bin and a review step for large batches of incoming deletions.
+- English and Vietnamese interface options.

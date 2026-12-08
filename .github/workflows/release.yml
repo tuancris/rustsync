@@ -1,0 +1,140 @@
+name: Build, verify and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust tests and simulations
+        env:
+          SIM_SEEDS: '40'
+        run: cargo test --locked --workspace
+      - name: Build and smoke-test Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p rustsync
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:RUSTSYNC_HOME = Join-Path $env:RUNNER_TEMP RustSyncSmoke
+          $env:RUSTSYNC_LAN_ONLY = '1'
+          $binary = (Resolve-Path target/release/rustsync.exe).Path
+          $smoke = Start-Process -FilePath $binary -ArgumentList '--smoke' -PassThru -WindowStyle Hidden
+          if (-not $smoke.WaitForExit(20000)) { $smoke.Kill(); throw 'Win32 smoke test timed out' }
+          if ($smoke.ExitCode -ne 0) { throw "Win32 smoke test failed ($($smoke.ExitCode))" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $binary dist/rustsync-windows-x64.exe
+          $iscc = Join-Path "${env:ProgramFiles(x86)}" 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" "/DAppBinary=$binary" packaging/windows/RustSync.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build and smoke-test macOS
+        if: runner.os == 'macOS'
+        run: bash packaging/macos/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  cross-platform:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            side: windows
+          - os: macos-15
+            side: macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify two-way sync over a real iroh connection
+        env:
+          RUSTSYNC_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          RUSTSYNC_TEST_SIDE: ${{ matrix.side }}
+        run: cargo run --locked -p rustsync-net --features test-fixtures --example cross_platform
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - uses: Swatinem/rust-cache@v2
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build APK
+        env:
+          RUSTSYNC_SIGNING_B64: ${{ secrets.ANDROID_SIGNING_KEY }}
+          RUSTSYNC_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test -n "$RUSTSYNC_SIGNING_B64" && test -n "$RUSTSYNC_KEY_PASSWORD"
+            export RUSTSYNC_KEYSTORE="$RUNNER_TEMP/rustsync.p12"
+            trap 'rm -f "$RUSTSYNC_KEYSTORE"' EXIT
+            printf '%s' "$RUSTSYNC_SIGNING_B64" | base64 -d > "$RUSTSYNC_KEYSTORE"
+          fi
+          bash packaging/android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, android, cross-platform]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify assets and publish
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          test "$GITHUB_REF_NAME" = "v$version"
+          cd dist
+          sha256sum rustsync-windows-x64.exe rustsync-windows-x64-setup.exe rustsync-macos-universal.dmg rustsync-android-arm64.apk > SHA256SUMS.txt
+          cd ..
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "RustSync $GITHUB_REF_NAME" --notes-file CHANGELOG.md dist/*
