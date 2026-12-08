@@ -185,5 +185,6 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$version"
           cd dist
           sha256sum rustsync-windows-x64.exe rustsync-windows-x64-setup.exe rustsync-macos-universal.dmg rustsync-android-arm64.apk > SHA256SUMS.txt
+          rm -f android-home.png logcat.txt
           cd ..
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "RustSync $GITHUB_REF_NAME" --notes-file CHANGELOG.md dist/*
