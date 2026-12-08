@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- **Android: fixed the app closing right after launch.** The TLS certificate verifier used for relay connections was never initialized and its Java component was missing from the APK. Rust errors are now reported in the app instead of closing it.
+- Redesigned the Android app: dark theme, bottom navigation with icons, folder cards with status, progress and quick actions, a large pairing code, empty states and a device rename option.
+- Polished the Windows interface: clearer folder actions, status colors, hover and selection states, and flicker-free resizing.
+- CI now installs the APK on an Android emulator and fails the release if the app crashes.
+
 ## 0.1.2
 
 - Fixed corrupted Windows rendering when maximizing, resizing or switching views.

@@ -1,7 +1,9 @@
 #[cfg(target_os = "android")]
 mod android {
+    use std::ffi::CString;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::path::PathBuf;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, Once};
 
     use jni::objects::{JClass, JString};
     use jni::sys::jstring;
@@ -10,6 +12,53 @@ mod android {
     use serde_json::json;
 
     static NODE: Mutex<Option<Node>> = Mutex::new(None);
+    static HOOK: Once = Once::new();
+
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+    }
+
+    fn log(text: &str) {
+        let text = CString::new(text.replace('\0', " ")).unwrap_or_default();
+        // 6 = ANDROID_LOG_ERROR
+        unsafe { __android_log_write(6, b"RustSync\0".as_ptr(), text.as_ptr().cast()) };
+    }
+
+    fn install_hook() {
+        HOOK.call_once(|| {
+            std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
+        });
+    }
+
+    /// Runs `f`, turning both errors and panics into a JSON error reply.
+    fn guarded(f: impl FnOnce() -> Result<String, String>) -> String {
+        install_hook();
+        match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(Ok(text)) => text,
+            Ok(Err(error)) => {
+                log(&error);
+                json!({"ok": false, "error": error}).to_string()
+            }
+            Err(_) => json!({"ok": false, "error": "Internal error (see logcat tag RustSync)"})
+                .to_string(),
+        }
+    }
+
+    /// Gives rustls-platform-verifier the application context it needs to
+    /// call Android's certificate verifier. Must run before any HTTPS request.
+    #[no_mangle]
+    pub extern "system" fn Java_org_rustsync_app_MainActivity_init<'a>(
+        mut env: jni22::EnvUnowned<'a>,
+        _class: jni22::objects::JClass<'a>,
+        context: jni22::objects::JObject<'a>,
+    ) {
+        install_hook();
+        env.with_env(|env| -> Result<(), jni22::errors::Error> {
+            rustls_platform_verifier::android::init_with_env(env, context)
+        })
+        .resolve::<jni22::errors::ThrowRuntimeExAndDefault>();
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_org_rustsync_app_MainActivity_start(
@@ -18,27 +67,23 @@ mod android {
         data: JString<'_>,
         name: JString<'_>,
     ) -> jstring {
-        let result = (|| -> Result<(), String> {
+        let data: Option<String> = env.get_string(&data).ok().map(Into::into);
+        let name: Option<String> = env.get_string(&name).ok().map(Into::into);
+        let text = guarded(|| {
             let mut node = NODE.lock().map_err(|e| e.to_string())?;
             if node.is_none() {
-                let data: String = env.get_string(&data).map_err(|e| e.to_string())?.into();
-                let default_name = env.get_string(&name).map_err(|e| e.to_string())?.into();
                 *node = Some(
                     Node::start(NodeOptions {
-                        data_dir: PathBuf::from(data),
-                        default_name,
+                        data_dir: PathBuf::from(data.ok_or("invalid data directory")?),
+                        default_name: name.unwrap_or_else(|| "Android".into()),
                         local_only: false,
                     })
                     .map_err(|e| format!("{e:#}"))?,
                 );
             }
-            Ok(())
-        })();
-        let text = match result {
-            Ok(()) => json!({"ok": true}),
-            Err(error) => json!({"ok": false, "error": error}),
-        };
-        to_java(&env, &text.to_string())
+            Ok(json!({"ok": true}).to_string())
+        });
+        to_java(&env, &text)
     }
 
     #[no_mangle]
@@ -47,16 +92,16 @@ mod android {
         _class: JClass<'_>,
         request: JString<'_>,
     ) -> jstring {
-        let result = (|| {
-            let request: String = env.get_string(&request).map_err(|e| e.to_string())?.into();
+        let request: Option<String> = env.get_string(&request).ok().map(Into::into);
+        let text = guarded(|| {
+            let request = request.ok_or("invalid request")?;
             let node = NODE
                 .lock()
                 .map_err(|e| e.to_string())?
                 .clone()
                 .ok_or("RustSync has not started")?;
-            Ok::<_, String>(node.command(&request))
-        })();
-        let text = result.unwrap_or_else(|error| json!({"ok": false, "error": error}).to_string());
+            Ok(node.command(&request))
+        });
         to_java(&env, &text)
     }
 
@@ -65,11 +110,13 @@ mod android {
         _env: JNIEnv<'_>,
         _class: JClass<'_>,
     ) {
-        if let Ok(mut node) = NODE.lock() {
-            if let Some(node) = node.take() {
-                node.shutdown();
+        let _ = catch_unwind(|| {
+            if let Ok(mut node) = NODE.lock() {
+                if let Some(node) = node.take() {
+                    node.shutdown();
+                }
             }
-        }
+        });
     }
 
     fn to_java(env: &JNIEnv<'_>, text: &str) -> jstring {

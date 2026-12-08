@@ -12,3 +12,5 @@ crate-type = ["cdylib"]
 rustsync-net.workspace = true
 serde_json.workspace = true
 jni = "0.21"
+jni22 = { package = "jni", version = "0.22" }
+rustls-platform-verifier = "0.7"
