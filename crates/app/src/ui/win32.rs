@@ -41,7 +41,6 @@ struct State {
     page: usize,
     list: HWND,
     input: HWND,
-    summary_text: HWND,
     summary: String,
     controls: [&'static str; 4],
     nav: [HWND; 5],
@@ -52,6 +51,7 @@ struct State {
     tray: NOTIFYICONDATAW,
     hidden: bool,
     keep_running: bool,
+    smoke_maximized: bool,
     update: Option<crate::updates::Update>,
     update_result: Option<Receiver<Result<Option<crate::updates::Update>, String>>>,
     last_update_check: Option<std::time::Instant>,
@@ -113,6 +113,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
     let class = window_class();
     let icon = LoadIconW(instance, 1usize as *const u16);
     let info = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(window_proc),
         hInstance: instance,
         hIcon: icon,
@@ -148,7 +149,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
             0,
             wide(kind).as_ptr(),
             wide(text).as_ptr(),
-            WS_CHILD | style,
+            WS_CHILD | WS_CLIPSIBLINGS | style,
             0,
             0,
             0,
@@ -171,7 +172,6 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         70,
     );
     let input = create("EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32, 71);
-    let summary_text = create("STATIC", "", 0, 72);
     let nav = std::array::from_fn(|i| {
         create(
             "BUTTON",
@@ -182,7 +182,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
     });
     let buttons =
         std::array::from_fn(|i| create("BUTTON", "", WS_TABSTOP | BS_OWNERDRAW as u32, 200 + i));
-    if [list, input, summary_text]
+    if [list, input]
         .into_iter()
         .chain(nav)
         .chain(buttons)
@@ -191,11 +191,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         DestroyWindow(hwnd);
         return Err("Could not create the RustSync window controls".into());
     }
-    for control in [list, input, summary_text]
-        .into_iter()
-        .chain(nav)
-        .chain(buttons)
-    {
+    for control in [list, input].into_iter().chain(nav).chain(buttons) {
         SendMessageW(control, WM_SETFONT, style.font as usize, 0);
     }
     for button in nav.into_iter().chain(buttons) {
@@ -228,7 +224,6 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         page: 0,
         list,
         input,
-        summary_text,
         summary: String::new(),
         controls: [""; 4],
         nav,
@@ -238,6 +233,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         tray,
         hidden: hidden && tray_ready,
         keep_running: tray_ready,
+        smoke_maximized: false,
         update: None,
         update_result: None,
         last_update_check: None,
@@ -282,7 +278,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut paint);
-                paint_client(hwnd, dc, state);
+                paint_window(hwnd, dc, &paint.rcPaint, state);
                 EndPaint(hwnd, &paint);
                 return 0;
             }
@@ -291,21 +287,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 return 1;
             }
             WM_ERASEBKGND => return 1,
-            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
+            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                 let (color, brush) = if msg == WM_CTLCOLOREDIT {
                     (FIELD, state.style.field)
                 } else {
                     (CARD, state.style.card)
                 };
                 SetBkColor(w as HDC, color);
-                SetTextColor(
-                    w as HDC,
-                    if msg == WM_CTLCOLORSTATIC {
-                        MUTED
-                    } else {
-                        TEXT
-                    },
-                );
+                SetTextColor(w as HDC, TEXT);
                 return brush as isize;
             }
             _ => {}
@@ -342,7 +331,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
         WM_DESTROY => {
             PostQuitMessage(0);
         }
-        WM_SIZE => layout(hwnd, s),
+        WM_SIZE if w != SIZE_MINIMIZED as usize => layout(hwnd, s),
+        WM_SIZE => {}
         WM_GETMINMAXINFO => {
             (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT {
                 x: s.style.px(760),
@@ -358,7 +348,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
             layout(hwnd, s);
             SetForegroundWindow(hwnd);
             refresh(hwnd, s);
-            redraw(hwnd, s);
+            redraw(hwnd);
         }
         WM_CLOSE if s.keep_running => {
             s.hidden = true;
@@ -399,10 +389,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
             }
         }
         WM_TIMER if w == 2 => {
-            if s.page == PAGES.len() - 1 {
-                quit(hwnd);
-            } else {
+            if s.page < PAGES.len() - 1 {
                 set_page(hwnd, s, s.page + 1);
+            } else if !s.smoke_maximized {
+                s.smoke_maximized = true;
+                PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0);
+            } else {
+                quit(hwnd);
             }
         }
         WM_TIMER if w == 1 => {
@@ -420,6 +413,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
                         message_box(hwnd, &message, MB_ICONWARNING);
                     }
                     refresh(hwnd, s);
+                    redraw(hwnd);
                 }
                 _ => {}
             }
@@ -440,7 +434,6 @@ unsafe fn set_page(hwnd: HWND, s: &mut State, page: usize) {
     s.rows.clear();
     SendMessageW(s.list, LB_RESETCONTENT, 0, 0);
     refresh(hwnd, s);
-    layout(hwnd, s);
 }
 
 fn folder_status(state: &FolderState) -> String {
@@ -577,20 +570,6 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
             [tr!("Restore selected", "Khôi phục mục chọn"), "", "", ""]
         }
         _ => {
-            add(
-                snapshot.device_name.clone(),
-                format!(
-                    "{}  ·  {}",
-                    tr!("This device", "Thiết bị này"),
-                    snapshot.device_short
-                ),
-                String::new(),
-            );
-            add(
-                format!("RustSync v{}", snapshot.version),
-                tr!("Installed version", "Phiên bản đã cài").into(),
-                String::new(),
-            );
             summary = s.update_feedback.clone().unwrap_or_else(|| {
                 tr!(
                     "Check GitHub for a newer version.",
@@ -608,14 +587,16 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
     };
     let mut changed = s.summary != summary || s.controls != controls;
     if s.summary != summary {
-        label(s.summary_text, &summary);
         s.summary = summary;
     }
     s.controls = controls;
     if rows != s.rows {
         let selected = selected(s).map(|row| row.key.clone());
         let scroll = SendMessageW(s.list, LB_GETTOPINDEX, 0, 0);
-        SendMessageW(s.list, WM_SETREDRAW, 0, 0);
+        let visible = IsWindowVisible(s.list) != 0;
+        if visible {
+            SendMessageW(s.list, WM_SETREDRAW, 0, 0);
+        }
         SendMessageW(s.list, LB_RESETCONTENT, 0, 0);
         for row in &rows {
             let accessible = format!("{} — {}", row.name, row.detail);
@@ -628,12 +609,14 @@ unsafe fn refresh(hwnd: HWND, s: &mut State) {
             SendMessageW(s.list, LB_SETTOPINDEX, scroll as usize, 0);
         }
         s.rows = rows;
-        SendMessageW(s.list, WM_SETREDRAW, 1, 0);
+        if visible {
+            SendMessageW(s.list, WM_SETREDRAW, 1, 0);
+        }
         changed = true;
     }
     update_controls(s);
     if changed {
-        redraw(hwnd, s);
+        layout(hwnd, s);
     }
 }
 

@@ -4,6 +4,13 @@
 
 ![Giao diện RustSync trên Windows với ba thư mục đồng bộ mẫu](docs/screenshots/windows-folders.png)
 
+<details>
+<summary>Xem màn hình Cài đặt trên Windows</summary>
+
+![Ngôn ngữ, cập nhật và thông tin thiết bị trong Cài đặt RustSync](docs/screenshots/windows-settings.png)
+
+</details>
+
 ## Dùng thử
 
 1. Mở **Thiết bị** ở cả hai máy. Tạo mã ghép đôi ở máy thứ nhất và nhập mã trên máy thứ hai. Mã hết hạn sau 10 phút.

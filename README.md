@@ -13,6 +13,13 @@ RustSync keeps a folder in sync between Windows and macOS. The Android preview c
 
 ![RustSync’s Windows dashboard showing three sample sync folders](docs/screenshots/windows-folders.png)
 
+<details>
+<summary>Windows Settings preview</summary>
+
+![Language, updates and device information in RustSync Settings](docs/screenshots/windows-settings.png)
+
+</details>
+
 ## Install
 
 | Platform | Download from [GitHub Releases](https://github.com/tuancris/rustsync/releases) | Requirements |

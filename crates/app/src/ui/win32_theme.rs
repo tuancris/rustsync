@@ -5,19 +5,19 @@ const fn rgb(rgb: u32) -> u32 {
     (rgb & 0xff) << 16 | (rgb & 0xff00) | rgb >> 16
 }
 
-const BG: u32 = rgb(0x0e1118);
-const SIDEBAR: u32 = rgb(0x121620);
-pub(super) const CARD: u32 = rgb(0x171c27);
-pub(super) const FIELD: u32 = rgb(0x101520);
-const BORDER: u32 = rgb(0x293244);
-const ACTIVE: u32 = rgb(0x202e47);
-const HOVER: u32 = rgb(0x212a3b);
+const BG: u32 = rgb(0x0f1219);
+const SIDEBAR: u32 = rgb(0x131720);
+pub(super) const CARD: u32 = rgb(0x181e29);
+pub(super) const FIELD: u32 = rgb(0x10151f);
+const BORDER: u32 = rgb(0x2b3445);
+const ACTIVE: u32 = rgb(0x203451);
+const HOVER: u32 = rgb(0x252f42);
 pub(super) const TEXT: u32 = rgb(0xecf2ff);
 pub(super) const MUTED: u32 = rgb(0x9daec8);
 const DIM: u32 = rgb(0x7888a3);
-const BLUE: u32 = rgb(0x81adff);
-const PRIMARY: u32 = rgb(0x345fd7);
-const PRIMARY_HOVER: u32 = rgb(0x406ee6);
+const BLUE: u32 = rgb(0x88b6ff);
+const PRIMARY: u32 = rgb(0x3565d7);
+const PRIMARY_HOVER: u32 = rgb(0x4377e9);
 const TEAL: u32 = rgb(0x43dfcc);
 const AMBER: u32 = rgb(0xf6c67c);
 const GLYPHS: [char; 5] = ['\u{E838}', '\u{E8CC}', '\u{E81C}', '\u{E777}', '\u{E713}'];
@@ -134,6 +134,9 @@ struct Layout {
     panel: RECT,
     list: RECT,
     code: RECT,
+    language: RECT,
+    updates: RECT,
+    device: RECT,
     footer: i32,
 }
 
@@ -162,29 +165,47 @@ impl Layout {
         let p = |n| s.style.px(n);
         let sidebar = p(206);
         let x = sidebar + p(28);
-        let width = bounds.right - x - p(28);
-        let footer = bounds.bottom - p(60);
+        let width = (bounds.right - x - p(28)).min(p(1060));
         let extra = match s.page {
-            0 | 4 => p(100),
+            0 => p(100),
             1 => p(156),
             _ => 0,
         };
         let top = p(112) + extra;
+        let rows = s.rows.len().clamp(1, 12) as i32;
+        let desired = if s.rows.is_empty() {
+            p(220)
+        } else {
+            p(63 + 56 * rows)
+        };
+        let available = (bounds.bottom - top - p(if s.page == 2 { 22 } else { 68 })).max(0);
+        let panel_height = desired.min(available);
         Self {
             bounds,
             sidebar,
-            footer,
+            footer: top + panel_height + p(14),
             header: rect(x, p(24), width, p(74)),
             body: rect(x, p(104), width, extra - p(8)),
-            panel: rect(x, top, width, footer - top - p(16)),
-            list: rect(x + p(12), top + p(51), width - p(24), footer - top - p(79)),
+            panel: rect(x, top, width, panel_height),
+            list: rect(x + p(12), top + p(51), width - p(24), panel_height - p(63)),
             code: rect(x + p(18), p(192), width - p(192), p(36)),
+            language: rect(x, p(104), width, p(108)),
+            updates: rect(x, p(228), width, p(106)),
+            device: rect(x, p(350), width, p(92)),
         }
     }
 }
 
 unsafe fn place(hwnd: HWND, r: RECT) {
-    MoveWindow(hwnd, r.left, r.top, r.right - r.left, r.bottom - r.top, 0);
+    SetWindowPos(
+        hwnd,
+        null_mut(),
+        r.left,
+        r.top,
+        r.right - r.left,
+        r.bottom - r.top,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+    );
 }
 
 pub(super) unsafe fn layout(hwnd: HWND, s: &State) {
@@ -196,20 +217,23 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &State) {
             rect(p(12), p(95 + i as i32 * 45), l.sidebar - p(24), p(40)),
         );
     }
-    place(s.list, l.list);
+    if s.page != 4 {
+        place(s.list, l.list);
+    }
     place(s.input, inset(l.code, p(7)));
-    place(
-        s.summary_text,
-        rect(
-            l.body.left + p(18),
-            l.body.top + p(46),
-            l.body.right - l.body.left - p(36),
-            p(23),
-        ),
-    );
     let width = ((l.header.right - l.header.left - p(16)) / 3).min(p(166));
     for (i, control) in s.buttons.iter().enumerate() {
-        let (x, y, w) = if primary(s.page) == Some(i) {
+        let (x, y, w) = if s.page == 4 {
+            match i {
+                0 | 1 => (
+                    l.language.left + p(21 + 120 * i as i32),
+                    l.language.top + p(52),
+                    p(116),
+                ),
+                2 => (l.updates.right - p(176), l.updates.top + p(16), p(154)),
+                _ => (l.updates.right - p(320), l.updates.top + p(16), p(136)),
+            }
+        } else if primary(s.page) == Some(i) {
             (l.header.right - p(146), l.header.top + p(5), p(146))
         } else if s.page == 1 && i == 2 {
             (l.code.right + p(10), l.code.top - p(1), p(146))
@@ -227,13 +251,12 @@ pub(super) unsafe fn layout(hwnd: HWND, s: &State) {
         };
         place(*control, rect(x, y, w, p(38)));
     }
-    redraw(hwnd, s);
+    redraw(hwnd);
 }
 
 fn primary(page: usize) -> Option<usize> {
     match page {
         0 | 1 | 3 => Some(0),
-        4 => Some(2),
         _ => None,
     }
 }
@@ -277,7 +300,6 @@ pub(super) unsafe fn update_controls(s: &State) {
     }
     show(s.list, !s.rows.is_empty());
     show(s.input, s.page == 1);
-    show(s.summary_text, s.page == 1 || s.page == 4);
 }
 
 pub(super) unsafe fn set_pairing_hint(input: HWND) {
@@ -289,15 +311,41 @@ pub(super) unsafe fn set_pairing_hint(input: HWND) {
     );
 }
 
-pub(super) unsafe fn redraw(hwnd: HWND, s: &State) {
-    InvalidateRect(hwnd, null(), 0);
-    for control in s
-        .nav
-        .into_iter()
-        .chain(s.buttons)
-        .chain([s.list, s.input, s.summary_text])
-    {
-        InvalidateRect(control, null(), 0);
+pub(super) unsafe fn redraw(hwnd: HWND) {
+    RedrawWindow(
+        hwnd,
+        null(),
+        null_mut(),
+        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+    );
+}
+
+pub(super) unsafe fn paint_window(hwnd: HWND, dc: HDC, dirty: &RECT, s: &State) {
+    let (w, h) = (dirty.right - dirty.left, dirty.bottom - dirty.top);
+    if dc.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+    let buffer = CreateCompatibleDC(dc);
+    let bitmap = CreateCompatibleBitmap(dc, w, h);
+    let previous = if buffer.is_null() || bitmap.is_null() {
+        null_mut()
+    } else {
+        SelectObject(buffer, bitmap)
+    };
+    if previous.is_null() {
+        paint_client(hwnd, dc, s);
+    } else {
+        SetViewportOrgEx(buffer, -dirty.left, -dirty.top, null_mut());
+        paint_client(hwnd, buffer, s);
+        SetViewportOrgEx(buffer, 0, 0, null_mut());
+        BitBlt(dc, dirty.left, dirty.top, w, h, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, previous);
+    }
+    if !bitmap.is_null() {
+        DeleteObject(bitmap);
+    }
+    if !buffer.is_null() {
+        DeleteDC(buffer);
     }
 }
 
@@ -456,6 +504,53 @@ pub(super) unsafe fn paint_client(hwnd: HWND, dc: HDC, s: &State) {
         DT_LEFT,
     );
 
+    if s.page == 4 {
+        let language = l.language;
+        let updates = l.updates;
+        let device = l.device;
+        for (card, glyph, title) in [
+            (language, '\u{E775}', tr!("Language", "Ngôn ngữ")),
+            (updates, '\u{E895}', tr!("Updates", "Cập nhật")),
+            (device, '\u{E770}', tr!("This device", "Thiết bị này")),
+        ] {
+            cv.rounded(card, 13, CARD, BORDER);
+            let icon = rect(x + p(21), card.top + p(19), p(27), p(27));
+            cv.rounded(icon, 7, ACTIVE, ACTIVE);
+            cv.glyph(glyph, icon, BLUE, false);
+            cv.text(
+                title,
+                rect(x + p(59), card.top + p(18), width - p(78), p(28)),
+                style.strong,
+                TEXT,
+                DT_LEFT,
+            );
+        }
+        cv.text(
+            &s.summary,
+            rect(x + p(21), updates.top + p(63), width - p(42), p(25)),
+            style.font,
+            MUTED,
+            DT_LEFT,
+        );
+        cv.text(
+            &format!("{}  ·  {}", s.snapshot.device_name, s.snapshot.device_short),
+            rect(x + p(21), device.top + p(52), width - p(170), p(23)),
+            style.font,
+            MUTED,
+            DT_LEFT,
+        );
+        let version = rect(device.right - p(130), device.top + p(49), p(108), p(27));
+        cv.rounded(version, 7, FIELD, BORDER);
+        cv.text(
+            &format!("v{}", s.snapshot.version),
+            version,
+            style.small,
+            BLUE,
+            DT_CENTER,
+        );
+        return;
+    }
+
     match s.page {
         0 => {
             let tiles = [
@@ -514,29 +609,29 @@ pub(super) unsafe fn paint_client(hwnd: HWND, dc: HDC, s: &State) {
                 );
             }
         }
-        1 | 4 => {
-            let (name, glyph) = if s.page == 1 {
-                (tr!("Pair a device", "Ghép đôi thiết bị"), '\u{E71B}')
-            } else {
-                (tr!("Updates", "Cập nhật"), '\u{E895}')
-            };
+        1 => {
             cv.rounded(l.body, 12, CARD, BORDER);
             cv.glyph(
-                glyph,
+                '\u{E71B}',
                 rect(x + p(14), l.body.top + p(12), p(30), p(24)),
                 BLUE,
                 false,
             );
             cv.text(
-                name,
+                tr!("Pair a device", "Ghép đôi thiết bị"),
                 rect(x + p(50), l.body.top + p(12), width - p(65), p(24)),
                 style.strong,
                 TEXT,
                 DT_LEFT,
             );
-            if s.page == 1 {
-                cv.rounded(l.code, 8, FIELD, BORDER);
-            }
+            cv.text(
+                &s.summary,
+                rect(x + p(18), l.body.top + p(46), width - p(36), p(23)),
+                style.font,
+                MUTED,
+                DT_LEFT,
+            );
+            cv.rounded(l.code, 8, FIELD, BORDER);
         }
         _ => {}
     }
@@ -546,7 +641,6 @@ pub(super) unsafe fn paint_client(hwnd: HWND, dc: HDC, s: &State) {
         tr!("Paired devices", "Thiết bị đã ghép đôi"),
         tr!("Recent activity", "Hoạt động gần đây"),
         tr!("Restore bin", "Thùng khôi phục"),
-        tr!("About this device", "Thông tin thiết bị"),
     ];
     cv.rounded(l.panel, 12, CARD, BORDER);
     cv.text(
@@ -556,17 +650,15 @@ pub(super) unsafe fn paint_client(hwnd: HWND, dc: HDC, s: &State) {
         TEXT,
         DT_LEFT,
     );
-    if s.page < 4 {
-        let count = s.rows.len().to_string();
-        let badge = rect(l.panel.right - p(54), l.panel.top + p(13), p(36), p(22));
-        cv.rounded(badge, 8, ACTIVE, ACTIVE);
-        cv.text(&count, badge, style.small, BLUE, DT_CENTER);
-    }
+    let count = s.rows.len().to_string();
+    let badge = rect(l.panel.right - p(54), l.panel.top + p(13), p(36), p(22));
+    cv.rounded(badge, 8, ACTIVE, ACTIVE);
+    cv.text(&count, badge, style.small, BLUE, DT_CENTER);
     cv.fill(
         rect(x + p(14), l.panel.top + p(45), width - p(28), 1),
         BORDER,
     );
-    if s.rows.is_empty() && s.page < 4 {
+    if s.rows.is_empty() {
         let empty_title = [
             tr!("No folders yet", "Chưa có thư mục"),
             tr!("No paired devices", "Chưa có thiết bị ghép đôi"),
@@ -666,10 +758,11 @@ pub(super) unsafe fn draw_control(s: &State, item: &DRAWITEMSTRUCT) {
     ScreenToClient(item.hwndItem, &mut cursor);
     let hot = !disabled && PtInRect(&r, cursor) != 0;
     let pressed = state & ODS_SELECTED != 0;
-    let main = item
-        .CtlID
-        .checked_sub(200)
-        .is_some_and(|i| primary(s.page) == Some(i as usize));
+    let main = (s.page == 4 && item.CtlID == 202)
+        || item
+            .CtlID
+            .checked_sub(200)
+            .is_some_and(|i| primary(s.page) == Some(i as usize));
     let (fill, edge, color) = if disabled {
         (CARD, BORDER, DIM)
     } else if main {
@@ -695,7 +788,7 @@ pub(super) unsafe fn draw_control(s: &State, item: &DRAWITEMSTRUCT) {
     };
     let background = if is_nav {
         SIDEBAR
-    } else if s.page == 1 && item.CtlID == 202 {
+    } else if s.page == 4 || (s.page == 1 && item.CtlID == 202) {
         CARD
     } else {
         BG

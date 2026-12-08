@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Fixed corrupted Windows rendering when maximizing, resizing or switching views.
+- Reorganized Windows Settings into separate sections for language, updates and device details.
+- Adjusted Windows dashboard widths and made list panels fit their contents.
+
 ## 0.1.1
 
 - Redesigned the native Windows app with a dark sidebar, folder overview cards, readable lists and clear empty states.
