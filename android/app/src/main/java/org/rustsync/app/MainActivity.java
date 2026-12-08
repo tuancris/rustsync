@@ -301,6 +301,20 @@ public final class MainActivity extends Activity {
             boolean paused = kind.equals("Paused");
             act(item, paused ? tr("Resume", "Tiếp tục") : tr("Pause", "Tạm dừng"),
                 () -> flag("pause_folder", "folder", id, "paused", !paused, null));
+            if (f.optJSONArray("errors") != null && f.optJSONArray("errors").length() > 0) {
+                JSONArray errors = f.optJSONArray("errors");
+                act(item, tr("View sync errors", "Xem lỗi đồng bộ"), () -> {
+                    StringBuilder details = new StringBuilder();
+                    for (int n = 0; n < Math.min(12, errors.length()); n++) {
+                        JSONObject e = errors.optJSONObject(n);
+                        details.append(e.optString("path")).append(" — ").append(e.optString("error")).append('\n');
+                    }
+                    new AlertDialog.Builder(this).setMessage(details.toString()).setPositiveButton(android.R.string.ok, null).show();
+                });
+            }
+            act(item, tr("Stop syncing folder", "Bỏ đồng bộ thư mục"), () ->
+                confirm(tr("Stop sync? Files already exported stay on your phone.", "Ngừng đồng bộ? Tệp đã xuất vẫn được giữ trên điện thoại."),
+                    () -> command("remove_folder", "folder", id)));
             if (kind.equals("NeedsConfirm")) act(item, tr("Review deletions", "Duyệt thao tác xóa"),
                 () -> confirm(tr("Move synced deletions to the restore bin?", "Chuyển tệp bị xóa tới thùng khôi phục?"),
                     () -> command("allow_deletions", "folder", id)));

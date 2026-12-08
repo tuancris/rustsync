@@ -48,6 +48,7 @@ Install stable Rust. Windows also needs the MSVC C++ build tools and the Windows
 
 ```sh
 cargo test --locked --workspace
+cargo run --locked -p rustsync-net --example lan_smoke
 cargo build --locked --release -p rustsync --bin rustsync
 bash packaging/macos/build-dmg.sh
 bash packaging/android/build.sh

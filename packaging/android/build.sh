@@ -3,7 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to NDK 27.2.12479018}"
-cargo ndk -t arm64-v8a -P 26 -o android/app/src/main/jniLibs build --locked -p rustsync-android --release
+# The JNI library statically links the Rust transport. Cargo also emits
+# standalone iroh cdylibs, which are unnecessary in the APK.
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+cargo ndk -t arm64-v8a -P 26 build --locked -p rustsync-android --release
+mkdir -p android/app/src/main/jniLibs/arm64-v8a
+cp "${CARGO_TARGET_DIR:-target}/aarch64-linux-android/release/librustsync_android.so" android/app/src/main/jniLibs/arm64-v8a/
 gradle -p android :app:assembleRelease --console=plain
 mkdir -p dist
 tools="$ANDROID_HOME/build-tools/35.0.0"

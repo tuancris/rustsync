@@ -1074,14 +1074,16 @@ async fn pull_index(inner: &Arc<Inner>, peer: DeviceId, folder: FolderId) -> Res
     .await?;
     send.finish()?;
     loop {
-        let batch: IndexBatch =
-            tokio::time::timeout(Duration::from_secs(120), read_frame(&mut recv)).await??;
-        if batch.epoch != 0 {
+        let IndexBatch {
+            epoch,
+            records,
+            done,
+        } = tokio::time::timeout(Duration::from_secs(120), read_frame(&mut recv)).await??;
+        if epoch != 0 {
             let f2 = f.clone();
-            let IndexBatch { epoch, records, .. } = batch.clone();
             tokio::task::spawn_blocking(move || f2.ingest(&peer, epoch, &records)).await??;
         }
-        if batch.done {
+        if done {
             return Ok(());
         }
     }

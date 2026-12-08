@@ -850,8 +850,11 @@ impl Folder {
         out.sync_all()?;
         drop(out);
 
-        let check = chunk::hash_file(&tmp)?;
-        if check.hash != record.hash || check.size != record.size {
+        let mut digest = blake3::Hasher::new();
+        let complete = fs::File::open(&tmp)?;
+        let actual_size = complete.metadata()?.len();
+        digest.update_reader(complete)?;
+        if digest.finalize().as_bytes() != &record.hash || actual_size != record.size {
             let _ = fs::remove_file(&tmp);
             bail!("downloaded file failed verification");
         }
