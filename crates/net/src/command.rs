@@ -65,6 +65,10 @@ fn run(node: &Node, request: &str) -> Result<Value, String> {
             .remove_folder(s(&v, "folder")?)
             .map(|_| Value::Null)
             .map_err(e),
+        "repair_folder_marker" => node
+            .repair_folder_marker(s(&v, "folder")?)
+            .map(|_| Value::Null)
+            .map_err(e),
         "pause_folder" => node
             .pause_folder(
                 s(&v, "folder")?,

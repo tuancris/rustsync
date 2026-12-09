@@ -50,8 +50,12 @@ fn main() -> Result<()> {
                 && matches!(b.pairing, PairingView::Done { .. }))
         })?;
         let source = temp.path().join("source");
-        let received = temp.path().join("received");
+        let destination = temp.path().join("received");
+        let received = destination.join("source (2)");
+        let unrelated = destination.join("source").join("keep-local.txt");
         fs::create_dir_all(&source)?;
+        fs::create_dir_all(unrelated.parent().unwrap())?;
+        fs::write(&unrelated, b"private content")?;
         let fixture: Vec<_> = (0..2_500_000).map(|i| (i % 173) as u8).collect();
         fs::write(source.join("Tài liệu.bin"), &fixture)?;
         let id = left.add_folder(&source, None)?;
@@ -63,10 +67,13 @@ fn main() -> Result<()> {
                 .iter()
                 .any(|offer| offer.folder_id == id))
         })?;
-        right.accept_offer(&id, &left.device_id(), &received)?;
+        right.accept_offer(&id, &left.device_id(), &destination)?;
         wait("verify 2.5 MB transfer", || {
             Ok(fs::read(received.join("Tài liệu.bin")).is_ok_and(|data| data == fixture))
         })?;
+        rustsync_net::anyhow::ensure!(fs::read(&unrelated)? == b"private content");
+        rustsync_net::anyhow::ensure!(!destination.join("Tài liệu.bin").exists());
+        rustsync_net::anyhow::ensure!(!source.join("keep-local.txt").exists());
         fs::write(received.join("reply.txt"), b"two-way sync")?;
         wait("verify reverse transfer", || {
             Ok(fs::read(source.join("reply.txt")).is_ok_and(|data| data == b"two-way sync"))

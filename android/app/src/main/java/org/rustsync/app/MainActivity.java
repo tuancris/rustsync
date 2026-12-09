@@ -74,7 +74,8 @@ public final class MainActivity extends Activity {
     private String startError;
     private WifiManager.MulticastLock multicast;
     private int page;
-    private String importFolder, exportFile;
+    private static final String MISSING_MARKER = "folder marker (.rustsync) is missing";
+    private String importFolder, importFolderId, exportFile;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -83,6 +84,7 @@ public final class MainActivity extends Activity {
         vietnamese = getResources().getConfiguration().getLocales().get(0).getLanguage().equals("vi");
         if (saved != null) {
             importFolder = saved.getString("import");
+            importFolderId = saved.getString("importId");
             exportFile = saved.getString("export");
             page = saved.getInt("page");
         }
@@ -171,6 +173,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("import", importFolder);
+        state.putString("importId", importFolderId);
         state.putString("export", exportFile);
         state.putInt("page", page);
         super.onSaveInstanceState(state);
@@ -504,7 +507,7 @@ public final class MainActivity extends Activity {
                 tr("Shared by ", "Được chia sẻ từ ") + offer.optString("device_name"));
             LinearLayout a = actions(item);
             add(a, button(tr("Accept", "Nhận"), PRIMARY, () -> command("accept_offer", "folder", folder, "device", peer,
-                "path", new File(filesRoot, java.util.UUID.randomUUID().toString()).getAbsolutePath())));
+                "path", filesRoot.getAbsolutePath())));
             add(a, button(tr("Dismiss", "Bỏ qua"), SECONDARY, () -> command("ignore_offer", "folder", folder, "device", peer)));
         }
 
@@ -537,16 +540,26 @@ public final class MainActivity extends Activity {
             item.addView(meta);
             long need = f.optLong("need_bytes"), done = f.optLong("done_bytes");
             if (kind.equals("Syncing") && need > 0) item.addView(progress((float) done / Math.max(1, need)));
+            String error = kind.equals("Error") ? state.optString("detail") : "";
+            if (!error.isEmpty()) {
+                item.addView(text(error.equals(MISSING_MARKER)
+                    ? tr("The folder marker is missing. Sync is stopped until it is repaired.",
+                         "Thiếu dấu nhận diện thư mục. Đồng bộ đã dừng cho đến khi sửa xong.")
+                    : error, 13, AMBER, false));
+            }
 
             LinearLayout a = actions(item);
             add(a, button(tr("Import", "Nhập tệp"), PRIMARY, () -> {
                 importFolder = path;
+                importFolderId = id;
                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
                 startActivityForResult(picker, IMPORT);
             }));
             add(a, button(tr("Export", "Xuất tệp"), SECONDARY, () -> selectExport(new File(path))));
             add(a, button(tr("Share", "Chia sẻ"), SECONDARY, () -> share(id, shared)));
             add(a, button("•••", SECONDARY, () -> folderMenu(f, id, kind)));
+            if (error.equals(MISSING_MARKER)) add(a, button(tr("Repair marker", "Sửa dấu nhận diện"), SECONDARY,
+                () -> command("repair_folder_marker", "folder", id)));
             if (kind.equals("NeedsConfirm")) add(a, button(tr("Review deletions", "Duyệt xóa"), DANGER,
                 () -> confirm(tr("Move synced deletions to the restore bin?", "Chuyển tệp bị xóa tới thùng khôi phục?"),
                     () -> command("allow_deletions", "folder", id))));
@@ -903,6 +916,7 @@ public final class MainActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         String path = code == IMPORT ? importFolder : exportFile;
+        String folderId = importFolderId;
         if ((code != IMPORT && code != EXPORT) || path == null) return;
         WORK.execute(() -> {
             try {
@@ -914,10 +928,16 @@ public final class MainActivity extends Activity {
                     if (name == null || name.isEmpty() || name.equals(".") || name.equals("..") || name.equalsIgnoreCase(".rustsync")
                         || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) throw new IOException("Invalid file name");
                     File dir = new File(path);
-                    if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Could not create the folder");
+                    File metadata = new File(dir, ".rustsync");
+                    File marker = new File(metadata, "folder-id");
+                    if (folderId == null || !marker.isFile() ||
+                        !folderId.equals(new String(Files.readAllBytes(marker.toPath()), java.nio.charset.StandardCharsets.UTF_8).trim())) {
+                        throw new IOException(tr("Sync folder is unavailable. Check its status and try again.",
+                            "Thư mục đồng bộ chưa sẵn sàng. Kiểm tra trạng thái rồi thử lại."));
+                    }
                     File dest = new File(dir, name);
-                    File staging = new File(new File(dir, ".rustsync"), "import");
-                    if (!staging.isDirectory() && !staging.mkdirs()) throw new IOException("Could not create an import staging directory");
+                    File staging = new File(metadata, "import");
+                    if (!staging.mkdir() && !staging.isDirectory()) throw new IOException("Could not create an import staging directory");
                     File partial = File.createTempFile("import-", ".tmp", staging);
                     try {
                         try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = Files.newOutputStream(partial.toPath())) {

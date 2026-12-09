@@ -605,3 +605,30 @@ final: {:?}",
         }
     }
 }
+
+#[test]
+fn missing_marker_repair_requires_synced_files_to_still_exist() {
+    let devices = devices(1);
+    let device = &devices[0];
+    let file = device.root().join("photo.jpg");
+    fs::write(&file, b"photo").unwrap();
+    device.folder.scan(None).unwrap();
+    let seq = device.folder.local_seq().unwrap();
+    let marker = device.root().join(rustsync_core::META_DIR).join("folder-id");
+    fs::remove_file(&marker).unwrap();
+    fs::remove_file(&file).unwrap();
+
+    assert!(device.folder.scan(None).is_err());
+    assert!(device.folder.repair_marker().is_err());
+    assert!(!marker.exists());
+    assert_eq!(device.folder.local_seq().unwrap(), seq);
+
+    fs::write(&file, b"photo").unwrap();
+    device.folder.repair_marker().unwrap();
+    assert_eq!(device.folder.scan(None).unwrap().changed, 0);
+    assert_eq!(device.folder.local_seq().unwrap(), seq);
+
+    fs::write(&marker, FolderId([8; 16]).hex()).unwrap();
+    assert!(device.folder.repair_marker().is_err());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), FolderId([8; 16]).hex());
+}

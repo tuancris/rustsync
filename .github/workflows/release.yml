@@ -23,6 +23,9 @@ jobs:
         env:
           SIM_SEEDS: '40'
         run: cargo test --locked --workspace
+      - name: Verify that accepting a share isolates the destination
+        if: runner.os == 'Windows'
+        run: cargo run --locked -p rustsync-net --example lan_smoke
       - name: Build and smoke-test Windows
         if: runner.os == 'Windows'
         shell: pwsh

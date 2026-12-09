@@ -2614,7 +2614,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "embed-resource",
  "rustsync-net",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync-android"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "jni 0.21.1",
  "jni 0.22.4",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2654,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync-net"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "blake3",

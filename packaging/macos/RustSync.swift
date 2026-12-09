@@ -353,7 +353,9 @@ private final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let inputs: Object = ["folder": value(offer, "folder_id"), "device": value(offer, "device_id")]
             let row = buttons(card(value(offer, "label"), tr("Shared by ", "Được chia sẻ bởi ") + value(offer, "device_name")))
             button(tr("Accept", "Chấp nhận"), in: row) { [weak self] in
-                self?.folderPicker { path in self?.command("accept_offer", inputs.merging(["path": path]) { _, new in new }) }
+                self?.folderPicker(prompt: tr("Choose where to save the shared folder", "Chọn nơi lưu thư mục được chia sẻ")) { path in
+                    self?.command("accept_offer", inputs.merging(["path": path]) { _, new in new })
+                }
             }
             button(tr("Dismiss", "Bỏ qua"), in: row) { [weak self] in self?.command("ignore_offer", inputs) }
         }
@@ -536,9 +538,10 @@ private final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.beginSheetModal(for: window) { if $0 == .alertSecondButtonReturn { run() } }
     }
 
-    private func folderPicker(_ run: @escaping (String) -> Void) {
+    private func folderPicker(prompt: String? = nil, _ run: @escaping (String) -> Void) {
         guard let window else { return }
         let picker = NSOpenPanel()
+        if let prompt { picker.message = prompt }
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
         picker.canCreateDirectories = true

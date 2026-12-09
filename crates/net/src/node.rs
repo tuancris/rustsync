@@ -244,7 +244,7 @@ impl Node {
         Ok(id.hex())
     }
 
-    /// Accepts a folder another device offered, storing it at `path`.
+    /// Accepts a folder another device offered into a child of `path`.
     pub fn accept_offer(&self, folder: &str, device: &str, path: &Path) -> Result<()> {
         let offer = {
             let st = self.inner.state.lock().unwrap();
@@ -254,7 +254,7 @@ impl Node {
                 .cloned()
         }
         .ok_or_else(|| anyhow!("offer no longer available"))?;
-        let path = absolute(path)?;
+        let path = share_target(&absolute(path)?, &offer.label, folder)?;
         if let Some(existing) = existing_marker(&path) {
             if existing.hex() != folder {
                 bail!("this folder is already used by another synced folder");
@@ -333,6 +333,14 @@ impl Node {
         let _ = self.inner.store.drop_folder(&fid);
         self.inner.announce_all();
         self.inner.changed();
+        Ok(())
+    }
+
+    pub fn repair_folder_marker(&self, folder: &str) -> Result<()> {
+        let id: FolderId = folder.parse().map_err(|e: String| anyhow!(e))?;
+        let folder = self.inner.folder(&id).context("sync folder not found")?;
+        folder.repair_marker()?;
+        self.inner.wake_folder(&id, true);
         Ok(())
     }
 
@@ -520,6 +528,45 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     } else {
         std::env::current_dir()?.join(path)
     })
+}
+
+/// Receives a share as a child of the selected destination and never adopts
+/// an unrelated directory, file, or link with the same name.
+fn share_target(chosen: &Path, label: &str, folder: &str) -> Result<PathBuf> {
+    if !chosen.is_dir() {
+        bail!("choose an existing destination directory");
+    }
+    let filtered: String = label
+        .chars()
+        .take(120)
+        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    let end = filtered.floor_char_boundary(220);
+    let label = filtered[..end].trim_matches(['.', ' ']);
+    let name = if paths::problem_for(label, true, true).is_none() {
+        label
+    } else {
+        "Shared folder"
+    };
+
+    for i in 1..=1000 {
+        let path = if i == 1 {
+            chosen.join(name)
+        } else {
+            chosen.join(format!("{name} ({i})"))
+        };
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(path),
+            Err(e) => return Err(e).with_context(|| format!("inspect {}", path.display())),
+            Ok(meta) if meta.is_dir() && !paths::is_link(&meta) => {
+                if existing_marker(&path).is_some_and(|id| id.hex() == folder) {
+                    return Ok(path);
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    bail!("too many folders named {name} in the destination")
 }
 
 fn existing_marker(path: &Path) -> Option<FolderId> {
@@ -952,6 +999,7 @@ fn handle_msg(inner: &Arc<Inner>, peer: DeviceId, msg: Msg) {
             }
             for fid in wanted {
                 inner.request_index(peer, fid);
+                inner.wake_folder(&fid, false);
             }
             inner.changed();
         }
@@ -1282,7 +1330,11 @@ async fn folder_worker(
                 .devices
                 .iter()
                 .filter_map(|d| d.parse::<DeviceId>().ok())
-                .filter(|d| st.peers.contains_key(d))
+                .filter(|d| {
+                    st.peers.get(d).is_some_and(|peer| {
+                        peer.shares.iter().any(|s| s.folder == fid.0)
+                    })
+                })
                 .collect();
             (conf.paused, peers, conf.label, conf.devices.len())
         };
@@ -1300,6 +1352,8 @@ async fn folder_worker(
         if paused {
             set_status(&inner, &fid, |s| s.state = Some(FolderState::Paused));
         } else if let Err(problem) = folder.check_root() {
+            // The disk may have changed while this root was unavailable.
+            last_full = None;
             set_status(&inner, &fid, |s| {
                 s.state = Some(FolderState::Error(problem.to_string()))
             });

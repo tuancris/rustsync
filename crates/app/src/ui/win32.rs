@@ -88,6 +88,8 @@ struct State {
     hidden: bool,
     keep_running: bool,
     smoke_maximized: bool,
+    smoke_reopening: bool,
+    smoke_painted: std::cell::Cell<bool>,
     update: Option<crate::updates::Update>,
     update_result: Option<Receiver<Result<Option<crate::updates::Update>, String>>>,
     last_update_check: Option<std::time::Instant>,
@@ -130,7 +132,18 @@ fn window_class() -> Vec<u16> {
 pub fn activate_existing_instance() -> bool {
     unsafe {
         let hwnd = FindWindowW(window_class().as_ptr(), null());
-        !hwnd.is_null() && PostMessageW(hwnd, SHOW_MESSAGE, 0, 0) != 0
+        if hwnd.is_null() {
+            return false;
+        }
+        // We were just launched by the user, so we may hand our foreground
+        // right to the running instance; without it Windows refuses to bring
+        // its window to the front.
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 {
+            AllowSetForegroundWindow(pid);
+        }
+        PostMessageW(hwnd, SHOW_MESSAGE, 0, 0) != 0
     }
 }
 
@@ -286,6 +299,8 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         hidden: hidden && tray_ready,
         keep_running: tray_ready,
         smoke_maximized: false,
+        smoke_reopening: false,
+        smoke_painted: std::cell::Cell::new(false),
         update: None,
         update_result: None,
         last_update_check: None,
@@ -309,6 +324,7 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
     }
     if !state.hidden {
         ShowWindow(hwnd, SW_SHOW);
+        UpdateWindow(hwnd);
     }
 
     let mut msg: MSG = std::mem::zeroed();
@@ -324,7 +340,11 @@ unsafe fn run_window(node: Node, hidden: bool, smoke: bool) -> Result<(), String
         }
     };
     Shell_NotifyIconW(NIM_DELETE, &state.tray);
-    result
+    result?;
+    if smoke && !state.smoke_painted.get() {
+        return Err("The Windows window did not repaint after reopening".into());
+    }
+    Ok(())
 }
 
 /// Render the window into a PNG through WM_PRINT (the same path the
@@ -432,6 +452,12 @@ unsafe fn capture_pages(hwnd: HWND, s: &mut State, dir: &std::path::Path) -> Res
     Ok(())
 }
 
+thread_local! {
+    // Modal dialogs and window-position changes can dispatch paint messages
+    // while a handler is holding the mutable window state.
+    static MISSED_PAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
     if let Some(state) = ptr.as_ref() {
@@ -445,6 +471,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 let mut paint = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut paint);
                 paint_window(hwnd, dc, state);
+                if state.smoke_reopening && !dc.is_null() && IsWindowVisible(hwnd) != 0 {
+                    state.smoke_painted.set(true);
+                }
                 EndPaint(hwnd, &paint);
                 return 0;
             }
@@ -462,6 +491,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     match msg {
         // Painting covers the whole client area from a back buffer.
         WM_ERASEBKGND => return 1,
+        // State detached by a running handler: remember to repaint after.
+        WM_PAINT | WM_DRAWITEM | WM_PRINTCLIENT => {
+            MISSED_PAINT.with(|m| m.set(true));
+        }
         // Even while the state is detached (nested loops): never white.
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN
         | WM_CTLCOLORSCROLLBAR | WM_CTLCOLORDLG => {
@@ -489,9 +522,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     // Temporarily detach the state so a nested dispatch cannot borrow it.
     if let Some(state) = ptr.as_mut() {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        MISSED_PAINT.with(|m| m.set(false));
         let result = handle(hwnd, msg, w, l, state);
         if IsWindow(hwnd) != 0 {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+            if msg == SHOW_MESSAGE {
+                // Show/restore may synchronously dispatch sizing and painting.
+                // The window state must already be attached when that happens.
+                ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+                SetForegroundWindow(hwnd);
+                redraw(hwnd);
+                UpdateWindow(hwnd);
+            } else if MISSED_PAINT.with(|m| m.replace(false)) {
+                redraw(hwnd);
+            }
         }
         return result;
     }
@@ -506,8 +550,6 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
         }
         WM_SIZE if w != SIZE_MINIMIZED as usize => {
             layout(hwnd, s);
-            // Paint now, in one pass, rather than after the next resize step.
-            UpdateWindow(hwnd);
         }
         WM_SIZE => {}
         WM_GETMINMAXINFO => {
@@ -557,11 +599,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
         }
         SHOW_MESSAGE => {
             s.hidden = false;
-            ShowWindow(hwnd, SW_RESTORE);
-            layout(hwnd, s);
-            SetForegroundWindow(hwnd);
-            refresh(hwnd, s);
-            redraw(hwnd);
+            // Paint the last snapshot immediately. The normal timer refreshes
+            // the snapshot after the window has been shown.
         }
         WM_CLOSE if s.keep_running => {
             s.hidden = true;
@@ -597,6 +636,11 @@ unsafe fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, s: &mut State) -> L
             } else if !s.smoke_maximized {
                 s.smoke_maximized = true;
                 PostMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE as usize, 0);
+            } else if !s.smoke_reopening {
+                s.smoke_reopening = true;
+                s.hidden = true;
+                ShowWindow(hwnd, SW_HIDE);
+                PostMessageW(hwnd, SHOW_MESSAGE, 0, 0);
             } else {
                 quit(hwnd);
             }
@@ -1030,10 +1074,10 @@ unsafe fn below(button: HWND) -> POINT {
     }
 }
 
-unsafe fn choose_folder(hwnd: HWND) -> Option<PathBuf> {
+unsafe fn choose_folder(hwnd: HWND, prompt: &str) -> Option<PathBuf> {
     let mut info: BROWSEINFOW = std::mem::zeroed();
     info.hwndOwner = hwnd;
-    let prompt = wide(tr!("Choose a folder to sync", "Chọn thư mục để đồng bộ"));
+    let prompt = wide(prompt);
     info.lpszTitle = prompt.as_ptr();
     info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     let id = SHBrowseForFolderW(&info);
@@ -1102,7 +1146,10 @@ fn offer_key(key: &str) -> Option<(&str, &str)> {
 }
 
 unsafe fn accept_offer(hwnd: HWND, s: &State, folder: &str, device: &str) -> Result<(), String> {
-    if let Some(path) = choose_folder(hwnd) {
+    if let Some(path) = choose_folder(
+        hwnd,
+        tr!("Choose where to save the shared folder", "Chọn nơi lưu thư mục được chia sẻ"),
+    ) {
         s.node.accept_offer(folder, device, &path).map_err(err)?;
     }
     Ok(())
@@ -1278,7 +1325,7 @@ fn restore(s: &State, key: &str) -> Result<(), String> {
 }
 
 unsafe fn add_folder(hwnd: HWND, s: &State) -> Result<(), String> {
-    if let Some(path) = choose_folder(hwnd) {
+    if let Some(path) = choose_folder(hwnd, tr!("Choose a folder to sync", "Chọn thư mục để đồng bộ")) {
         s.node.add_folder(&path, None).map_err(err)?;
     }
     Ok(())

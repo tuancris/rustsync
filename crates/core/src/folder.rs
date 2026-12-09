@@ -242,6 +242,37 @@ impl Folder {
         }
     }
 
+    /// Explicit recovery for a missing marker on a folder that still exists.
+    /// Require every indexed live entry to be present before allowing scans
+    /// again, so a replacement or partially restored folder cannot create
+    /// deletion records just because its marker was recreated.
+    pub fn repair_marker(&self) -> Result<()> {
+        match self.check_root() {
+            Ok(()) => return Ok(()),
+            Err(RootProblem::MarkerMissing) => {}
+            Err(problem) => return Err(problem.into()),
+        }
+        let mut missing = false;
+        let ignore = Ignore::load(&self.root);
+        self.store.for_each_local(&self.id, |entry| {
+            let record = entry.record;
+            if record.deleted || missing {
+                return;
+            }
+            let path = paths::to_disk(&self.root, entry.disk_path.as_deref().unwrap_or(&record.path));
+            let dir = record.kind == Kind::Dir;
+            missing = ignored_any(&ignore, &record.path, dir)
+                || paths::check_components(&self.root, &path).is_err()
+                || !fs::symlink_metadata(path).is_ok_and(|meta| {
+                    if dir { meta.is_dir() } else { meta.is_file() }
+                });
+        })?;
+        if missing {
+            bail!("restore the missing synced files and folders before repairing the marker");
+        }
+        self.init()
+    }
+
     // ------------------------------------------------------------ scanning
 
     /// Scans the whole folder (`None`) or only the given keys and their

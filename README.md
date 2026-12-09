@@ -34,7 +34,7 @@ The first desktop packages are unsigned by a commercial certificate or Apple Dev
 
 1. Open RustSync on two devices. In **Devices**, choose **Generate code** on the first device. Enter that invitation on the second device. Share the invitation privately. It grants pairing access and expires in ten minutes.
 2. On the first device, open **Folders**, choose **Add folder**, and select a local test folder. Select it and choose **Share** or **Share / Accept**, then pick the paired device.
-3. On the second device, accept the incoming share and select its local destination. Keep the Android app open if you are using the phone.
+3. On the second device, accept the incoming share. On desktop, pick the parent directory. If the shared folder is named `test`, its files appear in a `test` subfolder there. If that name is already in use, RustSync picks a free name such as `test (2)`. On Android, RustSync creates the folder inside its own app storage. Keep the Android app open during sync.
 4. Add a small file on each device and check that both appear on both sides. Open **Activity** to see transfers and **Restore** to recover versions removed or replaced by incoming sync activity.
 
 Start with a test folder for the preview and keep an independent backup of files that matter. Closing the desktop window leaves RustSync in the tray or menu bar. Use **Quit** there to stop sync. Desktop updates are surfaced in **Settings** and downloaded from GitHub Releases.
