@@ -352,8 +352,9 @@ private final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for offer in snapshot["offers"] as? [Object] ?? [] {
             let inputs: Object = ["folder": value(offer, "folder_id"), "device": value(offer, "device_id")]
             let row = buttons(card(value(offer, "label"), tr("Shared by ", "Được chia sẻ bởi ") + value(offer, "device_name")))
+            let destinationPrompt = tr("Choose where to save the shared folder", "Chọn nơi lưu thư mục được chia sẻ")
             button(tr("Accept", "Chấp nhận"), in: row) { [weak self] in
-                self?.folderPicker(prompt: tr("Choose where to save the shared folder", "Chọn nơi lưu thư mục được chia sẻ")) { path in
+                self?.folderPicker(prompt: destinationPrompt) { path in
                     self?.command("accept_offer", inputs.merging(["path": path]) { _, new in new })
                 }
             }

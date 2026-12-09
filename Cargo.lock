@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "iana-time-zone"
-version = "0.1.65"
+version = "0.1.75"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
 dependencies = [
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "potential_utf"
-version = "0.1.6"
+version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661"
 dependencies = [
@@ -2614,7 +2614,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "embed-resource",
  "rustsync-net",
@@ -2626,7 +2626,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync-android"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "jni 0.21.1",
  "jni 0.22.4",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2654,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "rustsync-net"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "blake3",
